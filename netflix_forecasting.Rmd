@@ -1,0 +1,297 @@
+---
+title: "Forecasting Netflix Stock Prices with ARIMA, SARIMA and ETS"
+author: "Abdelaziz Dhouib"
+date: "2026-04-30"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 4.5)
+library(forecast)
+library(tseries)
+library(ggplot2)
+library(dplyr)
+library(lubridate)
+```
+
+# Loading the Data
+
+```{r load-data}
+
+data <- read.csv("nflx_2014_2023.csv")
+head(data)
+
+
+data$date <- as.Date(data$date, format = "%m/%d/%Y")
+
+
+df <- data[, c("date", "close")]
+df <- df[order(df$date), ]
+
+cat("Dataset dimensions:", dim(df), "\n")
+cat("Date range:", as.character(min(df$date)), "to", as.character(max(df$date)), "\n")
+head(df)
+```
+
+## Exploring the Structure
+
+```{r explore}
+str(df)
+summary(df$close)
+cat("\nMissing values:", sum(is.na(df$close)), "\n")
+```
+
+## Plotting the Raw Time Series
+
+```{r plot-raw}
+
+ggplot(df, aes(x = date, y = close)) +
+  geom_line(color = "#E50914", linewidth = 0.7) +
+  labs(
+    title = "Netflix (NFLX) Daily Closing Price (2014–2023)",
+    x = "Date",
+    y = "Close Price (USD)"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+# Preprocessing & Stationarity Check
+
+## Converting to Monthly Data
+
+```{r monthly}
+df$month <- floor_date(df$date, "month")
+monthly <- df %>%
+  group_by(month) %>%
+  summarise(close = mean(close, na.rm = TRUE))
+
+# Convert to time series object
+ts_data <- ts(monthly$close,
+              start = c(2014, 1),
+              frequency = 12)
+
+cat("Monthly time series created:", length(ts_data), "observations\n")
+```
+
+## Plotting Monthly Series
+
+```{r plot-monthly}
+autoplot(ts_data) +
+  labs(
+    title = "Netflix Monthly Average Closing Price (2014–2023)",
+    x = "Year",
+    y = "Price (USD)"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+## Log Transformation
+
+```{r log-transform}
+ts_log <- log(ts_data)
+autoplot(ts_log, colour = "#221F1F") +
+  labs(
+    title = "Log-Transformed Netflix Closing Price",
+    x = "Year",
+    y = "Log Price"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+## Stationarity Tests
+```{r stationarity-tests}
+# ADF test (Augmented Dickey-Fuller): H0 = the series is NOT stationary
+adf_result <- adf.test(ts_log)
+print(adf_result)
+
+# KPSS test: H0 = the series IS stationary
+kpss_result <- kpss.test(ts_log)
+print(kpss_result)
+```
+
+**Interpretation:** if the ADF p-value is above 0.05 (and the KPSS p-value below 0.05), the series is non-stationary, so we apply differencing.
+
+## First Differencing
+
+```{r differencing}
+ts_diff <- diff(ts_log)
+
+autoplot(ts_diff) +
+  labs(
+    title = "First-Differenced Log Price",
+    x = "Year",
+    y = "Differenced Log Price"
+  ) +
+  theme_minimal(base_size = 13)
+
+# Re-test after differencing
+adf.test(ts_diff)
+```
+
+## ACF and PACF Plots
+
+```{r acf-pacf}
+par(mfrow = c(1, 2))
+acf(ts_diff, main = "ACF of Differenced Log Series", lag.max = 36)
+pacf(ts_diff, main = "PACF of Differenced Log Series", lag.max = 36)
+par(mfrow = c(1, 1))
+```
+
+# Train / Validation / Test Split
+
+```{r split}
+# Split: 80% train, 10% validation, 10% test
+n <- length(ts_log)
+train_end   <- floor(n * 0.80)
+val_end     <- floor(n * 0.90)
+
+ts_train <- window(ts_log, end = time(ts_log)[train_end])
+ts_val   <- window(ts_log, start = time(ts_log)[train_end + 1],
+                            end   = time(ts_log)[val_end])
+ts_test  <- window(ts_log, start = time(ts_log)[val_end + 1])
+
+cat("Train size:", length(ts_train), "\n")
+cat("Validation size:", length(ts_val), "\n")
+cat("Test size:", length(ts_test), "\n")
+```
+
+# Model Implementation
+
+## ARIMA Model
+
+```{r arima}
+# Auto ARIMA selects best (p,d,q) automatically
+arima_model <- auto.arima(ts_train, seasonal = FALSE,
+                           stepwise = FALSE, approximation = FALSE,
+                           trace = TRUE)
+summary(arima_model)
+```
+
+### ARIMA Residual Diagnostics
+
+```{r arima-diag}
+checkresiduals(arima_model)
+```
+
+### ARIMA Forecast
+
+```{r arima-forecast}
+h <- length(ts_test)
+arima_fc <- forecast(arima_model, h = h)
+
+autoplot(arima_fc) +
+  autolayer(ts_test, series = "Actual", color = "red") +
+  labs(title = "ARIMA Forecast vs Actual (Test Set)",
+       x = "Year", y = "Log Price") +
+  theme_minimal(base_size = 13)
+```
+
+## SARIMA Model
+
+```{r sarima}
+# Auto ARIMA with seasonal component enabled
+sarima_model <- auto.arima(ts_train, seasonal = TRUE,
+                            stepwise = FALSE, approximation = FALSE,
+                            trace = TRUE)
+summary(sarima_model)
+```
+
+### SARIMA Residual Diagnostics
+
+```{r sarima-diag}
+checkresiduals(sarima_model)
+```
+
+### SARIMA Forecast
+
+```{r sarima-forecast}
+sarima_fc <- forecast(sarima_model, h = h)
+
+autoplot(sarima_fc) +
+  autolayer(ts_test, series = "Actual", color = "red") +
+  labs(title = "SARIMA Forecast vs Actual (Test Set)",
+       x = "Year", y = "Log Price") +
+  theme_minimal(base_size = 13)
+```
+## ETS Model (Exponential Smoothing)
+
+```{r ets}
+ets_model <- ets(ts_train)
+summary(ets_model)
+```
+
+### ETS Residual Diagnostics
+
+```{r ets-diag}
+checkresiduals(ets_model)
+```
+
+### ETS Forecast
+
+```{r ets-forecast}
+ets_fc <- forecast(ets_model, h = h)
+
+autoplot(ets_fc) +
+  autolayer(ts_test, series = "Actual", color = "red") +
+  labs(title = "ETS Forecast vs Actual (Test Set)",
+       x = "Year", y = "Log Price") +
+  theme_minimal(base_size = 13)
+```
+# Model Evaluation & Comparison
+
+```{r evaluation}
+# Extract point forecasts
+arima_pred  <- as.numeric(arima_fc$mean)
+sarima_pred <- as.numeric(sarima_fc$mean)
+ets_pred    <- as.numeric(ets_fc$mean)
+actual      <- as.numeric(ts_test)
+
+# Function to compute metrics
+calc_metrics <- function(actual, predicted, model_name, aic_val, bic_val) {
+  rmse_val <- sqrt(mean((actual - predicted)^2))
+  mape_val <- mean(abs((actual - predicted) / actual)) * 100
+  data.frame(Model = model_name,
+             RMSE  = round(rmse_val, 4),
+             MAPE  = round(mape_val, 4),
+             AIC   = round(aic_val, 2),
+             BIC   = round(bic_val, 2))
+}
+
+results <- rbind(
+  calc_metrics(actual, arima_pred,  "ARIMA",  AIC(arima_model),  BIC(arima_model)),
+  calc_metrics(actual, sarima_pred, "SARIMA", AIC(sarima_model), BIC(sarima_model)),
+  calc_metrics(actual, ets_pred,    "ETS",    AIC(ets_model),    BIC(ets_model))
+)
+
+print(results)
+```
+
+## Visual Comparison
+
+```{r visual-comparison}
+# Convert test set to data frame for plotting
+test_df <- data.frame(
+  time   = time(ts_test),
+  Actual = actual,
+  ARIMA  = arima_pred,
+  SARIMA = sarima_pred,
+  ETS    = ets_pred
+)
+
+ggplot(test_df, aes(x = time)) +
+  geom_line(aes(y = Actual, color = "Actual"),  linewidth = 1.1) +
+  geom_line(aes(y = ARIMA,  color = "ARIMA"),   linewidth = 0.8, linetype = "dashed") +
+  geom_line(aes(y = SARIMA, color = "SARIMA"),  linewidth = 0.8, linetype = "dotdash") +
+  geom_line(aes(y = ETS,    color = "ETS"),     linewidth = 0.8, linetype = "dotted") +
+  scale_color_manual(values = c("Actual" = "black", "ARIMA" = "#E50914",
+                                 "SARIMA" = "#0080FF", "ETS" = "#00A550")) +
+  labs(title = "Model Forecasts vs Actual Values (Test Set)",
+       x = "Year", y = "Log Price", color = "Model") +
+  theme_minimal(base_size = 13)
+```
+
+# References
+
+- Hyndman, R.J., & Athanasopoulos, G. (2021). *Forecasting: Principles and Practice*, 3rd ed. OTexts.
+- Netflix (NFLX) historical stock data, Kaggle.
+- R Core Team (2024). *R: A language and environment for statistical computing*.
